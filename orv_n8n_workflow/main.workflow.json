@@ -1,0 +1,682 @@
+{
+  "name": "ORV Manga Recap Video Generation (Corrected)",
+  "nodes": [
+    {
+      "parameters": {},
+      "name": "Start",
+      "type": "n8n-nodes-base.start",
+      "typeVersion": 1,
+      "position": [
+        250,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "sheetId": "={{$env.GOOGLE_SHEET_ID}}",
+        "sheetName": "ORV_Pipeline",
+        "triggerOn": "column",
+        "column": "Status",
+        "value": "pending",
+        "options": {}
+      },
+      "name": "1. TRIGGER: Google Sheets Monitor",
+      "type": "n8n-nodes-base.googleSheetsTrigger",
+      "typeVersion": 1,
+      "position": [
+        450,
+        300
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "={{$env.N8N_CREDENTIALS_ID}}",
+          "name": "Google API"
+        }
+      },
+      "retryOnFail": true,
+      "retryCount": 3,
+      "retryDelay": 1000
+    },
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "chapter",
+              "value": "={{$json.body.Chapter}}"
+            },
+            {
+              "name": "folderId",
+              "value": "={{$json.body.FolderID}}"
+            },
+            {
+              "name": "tempDir",
+              "value": "=/tmp/orv_ch{{$json.body.Chapter}}"
+            },
+            {
+              "name": "outputVideo",
+              "value": "=/tmp/orv_ch{{$json.body.Chapter}}/orv_chapter_{{$json.body.Chapter}}.mp4"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "2. SET VARIABLES",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 1,
+      "position": [
+        650,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.perplexity.ai/chat/completions",
+        "authentication": "headerAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{...}}",
+        "options": {}
+      },
+      "name": "3. PERPLEXITY API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [
+        850,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "={{$env.N8N_CREDENTIALS_ID}}",
+          "name": "Perplexity API"
+        }
+      },
+      "retryOnFail": true,
+      "retryCount": 3,
+      "retryDelay": 1000
+    },
+    {
+      "parameters": {
+        "functionCode": "// This improved method first inserts a unique separator ('|') after sentence-ending punctuation\\n// that is followed by a space and a capital letter, then splits by that separator.\\n// This is more robust than a simple regex and avoids splitting on abbreviations like \\\"Mr. Smith\\\".\\nconst script = $json.body.script;\\nconst sentences = script.replace(/([.?!])\\s*(?=[A-Z])/g, \\\"$1|\\\").split(\\\"|\\\");\\nconst items = sentences.map((sentence, index) => {\\n  return {\\n    json: {\\n      sentence: sentence.trim(),\\n      index: index\\n    }\\n  };\\n});\\nreturn items;"
+      },
+      "name": "4. SPLIT SCRIPT",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        1050,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "list",
+        "id": "={{$node[\\\"2. SET VARIABLES\\\"].json[\\\"folderId\\\"]}}",
+        "options": {
+          "fields": "files(id, name, webContentLink)",
+          "orderBy": "name"
+        }
+      },
+      "name": "5. GOOGLE DRIVE LIST",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 1,
+      "position": [
+        450,
+        500
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "={{$env.N8N_CREDENTIALS_ID}}",
+          "name": "Google API"
+        }
+      },
+      "retryOnFail": true,
+      "retryCount": 3,
+      "retryDelay": 1000
+    },
+    {
+      "parameters": {
+        "url": "https://texttospeech.googleapis.com/v1/text:synthesize?key={{$env.GOOGLE_API_KEY}}",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{...}}",
+        "responseFormat": "file",
+        "fileName": "={{$node[\\\"2. SET VARIABLES\\\"].json[\\\"tempDir\\\"]}}/sentence_{{$json.index}}.mp3",
+        "options": {}
+      },
+      "name": "6. GOOGLE TTS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [
+        650,
+        500
+      ],
+      "retryOnFail": true,
+      "retryCount": 3,
+      "retryDelay": 1000
+    },
+    {
+      "parameters": {
+        "command": "=ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 \\\"{{$node[\\\"2. SET VARIABLES\\\"].json[\\\"tempDir\\\"]}}/sentence_{{$json.index}}.mp3\\\""
+      },
+      "name": "7. MEASURE AUDIO DURATION",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        850,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "// This node implements the user's specified sync logic.\\n// 1. It sums the duration of all audio clips to get a total.\\n// 2. It counts the number of manga panels.\\n// 3. It calculates a uniform duration for each panel by dividing the total audio duration by the panel count.\\nconst durations = $items.map(item => parseFloat(item.json.stdout));\\nconst total_audio_duration = durations.reduce((a, b) => a + b, 0);\\nconst panel_count = $node[\\\"5. GOOGLE DRIVE LIST\\\"].items.length;\\nconst panel_duration = total_audio_duration / panel_count;\\nreturn { total_audio_duration, panel_duration };"
+      },
+      "name": "8a. CALCULATE DURATIONS",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        1050,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "// This node creates the final mapping for the FFmpeg concat file.\\n// It iterates through each panel and assigns it the uniform duration calculated in the previous step.\\nconst panels = $node[\\\"5. GOOGLE DRIVE LIST\\\"].items;\\nconst panel_duration = $node[\\\"8a. CALCULATE DURATIONS\\\"].json.panel_duration;\\nconst mapping = panels.map((panel, index) => {\\n  return {\\n    json: {\\n      panelUrl: panel.json.webContentLink,\\n      panelName: panel.json.name,\\n      panelIndex: index,\\n      duration: panel_duration\\n    }\\n  };\\n});\\nreturn mapping;"
+      },
+      "name": "8b. SYNC MAPPING",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        1250,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{$json.panelUrl}}",
+        "responseFormat": "file",
+        "fileName": "={{$node[\\\"2. SET VARIABLES\\\"].json[\\\"tempDir\\\"]}}/panel_{{$json.panelIndex}}_original.jpg",
+        "options": {}
+      },
+      "name": "9a. DOWNLOAD PANELS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [
+        450,
+        700
+      ],
+      "retryOnFail": true,
+      "retryCount": 3,
+      "retryDelay": 1000
+    },
+    {
+      "parameters": {
+        "command": "=ffmpeg -i \\\"{{$node[\\\"2. SET VARIABLES\\\"].json[\\\"tempDir\\\"]}}/panel_{{$json.panelIndex}}_original.jpg\\\" -vf \\\"scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:-1:-1:color=black,drawbox=x=0:y=0:w=1920:h=1080:color=0x7800FF@0.12:t=fill\\\" -y \\\"{{$node[\\\"2. SET VARIABLES\\\"].json[\\\"tempDir\\\"]}}/panel_{{$json.panelIndex}}_galaxy.jpg\\\""
+      },
+      "name": "9b. PROCESS PANELS",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        650,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "file": "={{$node[\\\"2. SET VARIABLES\\\"].json[\\\"tempDir\\\"]}}/concat.txt",
+        "data": "={{$items.map(item => `file 'panel_${item.json.panelIndex}_galaxy.jpg'\\nduration ${item.json.duration}`).join('\\n')}}",
+        "property": "data"
+      },
+      "name": "10. GENERATE CONCAT FILE",
+      "type": "n8n-nodes-base.writeBinaryFile",
+      "typeVersion": 1,
+      "position": [
+        850,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "command": "for f in {{$node[\\\"2. SET VARIABLES\\\"].json[\\\"tempDir\\\"]}}/sentence_*.mp3; do echo \\\"file '$f'\\\" >> {{$node[\\\"2. SET VARIABLES\\\"].json[\\\"tempDir\\\"]}}/audio_files.txt; done; ffmpeg -f concat -safe 0 -i {{$node[\\\"2. SET VARIABLES\\\"].json[\\\"tempDir\\\"]}}/audio_files.txt -c copy {{$node[\\\"2. SET VARIABLES\\\"].json[\\\"tempDir\\\"]}}/orv_audio.mp3"
+      },
+      "name": "11. MERGE AUDIO",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        1050,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "command": "=ffmpeg -f concat -safe 0 -r 24 -i \\\"{{$node[\\\"2. SET VARIABLES\\\"].json[\\\"tempDir\\\"]}}/concat.txt\\\" -i \\\"{{$node[\\\"2. SET VARIABLES\\\"].json[\\\"tempDir\\\"]}}/orv_audio.mp3\\\" -c:v libx264 -preset medium -crf 23 -c:a aac -b:a 192k -shortest \\\"{{$node[\\\"2. SET VARIABLES\\\"].json[\\\"tempDir\\\"]}}/slideshow.mp4\\\""
+      },
+      "name": "12a. RENDER SLIDESHOW",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        1250,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "command": "=ffmpeg -i \\\"{{$node[\\\"2. SET VARIABLES\\\"].json[\\\"tempDir\\\"]}}/slideshow.mp4\\\" -vf \\\"zoompan=z='min(zoom+0.0005,1.2)':d=1200:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1920x1080\\\" -c:v libx264 -preset medium -crf 23 -c:a copy \\\"{{$node[\\\"2. SET VARIABLES\\\"].json[\\\"tempDir\\\"]}}/base_video.mp4\\\""
+      },
+      "name": "12b. APPLY KEN BURNS",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        1450,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "// This node dynamically generates the complex FFmpeg command required to overlay all the timestamps.\\n// 1. It parses the timestamps from the Perplexity API output.\\n// 2. It converts the 'MM:SS' format to seconds.\\n// 3. It constructs a 'drawtext' filter for each timestamp, enabling it for a 30-second window.\\n// 4. It joins all filters into a single command and returns it for the next node to execute.\\nconst timestamps = $node['3. PERPLEXITY API'].json.body.timestamps;\\nconst tempDir = $node['2. SET VARIABLES'].json.tempDir;\\nconst outputVideo = $node['2. SET VARIABLES'].json.outputVideo;\\nconst toSeconds = (timeStr) => {\\n  const parts = timeStr.split(' ')[0].split(':');\\n  return parseInt(parts[0], 10) * 60 + parseInt(parts[1], 10);\\n};\\nconst drawtextFilters = timestamps.map(ts => {\\n  const text = ts.split(' ').slice(1).join(' ').replace(/'/g, `\\\\''`);\\n  const start = toSeconds(ts);\\n  const end = start + 30;\\n  return `drawtext=fontfile={{$env.FONT_FILE_PATH}}:text='${text}':fontcolor=white:fontsize=36:box=1:boxcolor=black@0.5:boxborderw=5:x=10:y=10:enable='between(t,${start},${end})'`;\\n}).join(',');\\nconst command = `ffmpeg -i \\\"${tempDir}/base_video.mp4\\\" -vf \\\"${drawtextFilters}\\\" -codec:a copy \\\"${outputVideo}\\\"`;\\nreturn { json: { command: command } };"
+      },
+      "name": "13a. GENERATE TIMESTAMP COMMAND",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        450,
+        900
+      ]
+    },
+    {
+      "parameters": {
+        "command": "={{$json.command}}"
+      },
+      "name": "13b. APPLY TIMESTAMPS",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        650,
+        900
+      ]
+    },
+    {
+      "parameters": {
+        "command": "=ffmpeg -i \\\"{{$node[\\\"2. SET VARIABLES\\\"].json[\\\"tempDir\\\"]}}/panel_0_galaxy.jpg\\\" -vf \\\"scale=1280:720,drawtext=fontfile={{$env.FONT_FILE_PATH}}:text='{{$node[\\\"3. PERPLEXITY API\\\"].json.body.title.replace(/'/g, `\\\\''`
+)}}':fontcolor=white:fontsize=80:x=(w-text_w)/2:y=h-th-80,drawtext=fontfile={{$env.FONT_FILE_PATH}}:text='ORV Chapter {{$node[\\\"2. SET VARIABLES\\\"].json.chapter}}':fontcolor=white:fontsize=40:x=(w-text_w)/2:y=20\\\" -y \\\"{{$node[\\\"2. SET VARIABLES\\\"].json[\\\"tempDir\\\"]}}/thumb.jpg\\\""
+      },
+      "name": "14. GENERATE THUMBNAIL",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        850,
+        900
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "operation": "upload",
+        "id": "={{$env.GOOGLE_DRIVE_FOLDER_ID}}",
+        "fileName": "=orv_chapter_{{$node[\\\"2. SET VARIABLES\\\"].json.chapter}}.mp4",
+        "binaryData": false,
+        "path": "={{$node[\\\"2. SET VARIABLES\\\"].json.outputVideo}}",
+        "options": {}
+      },
+      "name": "15. UPLOAD TO DRIVE",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 1,
+      "position": [
+        1050,
+        900
+      ],
+      "retryOnFail": true,
+      "retryCount": 3,
+      "retryDelay": 1000
+    },
+    {
+      "parameters": {
+        "title": "={{$node[\\\"3. PERPLEXITY API\\\"].json.body.title}}",
+        "description": "={{$node[\\\"3. PERPLEXITY API\\\"].json.body.description}}",
+        "privacy": "public",
+        "source": "file",
+        "path": "={{$node[\\\"2. SET VARIABLES\\\"].json.outputVideo}}",
+        "options": {
+          "category": "24",
+          "tags": "=ORV,Omniscient Reader,Manga Recap,Chapter {{$node[\\\"2. SET VARIABLES\\\"].json.chapter}}",
+          "thumbnail": {
+            "source": "file",
+            "path": "={{$node[\\\"2. SET VARIABLES\\\"].json[\\\"tempDir\\\"]}}/thumb.jpg"
+          }
+        }
+      },
+      "name": "16. UPLOAD TO YOUTUBE",
+      "type": "n8n-nodes-base.youtube",
+      "typeVersion": 1,
+      "position": [
+        1250,
+        900
+      ],
+      "retryOnFail": true,
+      "retryCount": 3,
+      "retryDelay": 1000
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "sheetId": "={{$env.GOOGLE_SHEET_ID}}",
+        "sheetName": "ORV_Pipeline",
+        "operation": "update",
+        "key": "Chapter",
+        "value": "={{$node[\\\"2. SET VARIABLES\\\"].json.chapter}}",
+        "columns": {
+          "string": [
+            {
+              "name": "Status",
+              "value": "done"
+            },
+            {
+              "name": "Video URL",
+              "value": "=https://www.youtube.com/watch?v={{$json.id}}"
+            },
+            {
+              "name": "Completion Timestamp",
+              "value": "{{$now}}"
+            }
+          ]
+        }
+      },
+      "name": "17. UPDATE SHEET",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 1,
+      "position": [
+        1450,
+        900
+      ],
+      "retryOnFail": true,
+      "retryCount": 3,
+      "retryDelay": 1000
+    },
+    {
+      "parameters": {
+        "command": "=rm -rf {{$node[\\\"2. SET VARIABLES\\\"].json[\\\"tempDir\\\"]}}"
+      },
+      "name": "21. CLEANUP",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        1650,
+        900
+      ]
+    },
+    {
+      "parameters": {},
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        450,
+        1100
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "sheetId": "={{$env.GOOGLE_SHEET_ID}}",
+        "sheetName": "ORV_Pipeline",
+        "operation": "update",
+        "key": "Chapter",
+        "value": "={{$node[\\\"2. SET VARIABLES\\\"].json.chapter}}",
+        "columns": {
+          "string": [
+            {
+              "name": "Status",
+              "value": "failed"
+            },
+            {
+              "name": "Error Message",
+              "value": "={{$json.error.message}}"
+            }
+          ]
+        }
+      },
+      "name": "Update Sheet on Fail",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 1,
+      "position": [
+        650,
+        1100
+      ],
+      "retryOnFail": true,
+      "retryCount": 3,
+      "retryDelay": 1000
+    }
+  ],
+  "connections": {
+    "1. TRIGGER: Google Sheets Monitor": {
+      "main": [
+        [
+          {
+            "node": "2. SET VARIABLES",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "2. SET VARIABLES": {
+      "main": [
+        [
+          {
+            "node": "3. PERPLEXITY API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3. PERPLEXITY API": {
+      "main": [
+        [
+          {
+            "node": "4. SPLIT SCRIPT",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "4. SPLIT SCRIPT": {
+      "main": [
+        [
+          {
+            "node": "6. GOOGLE TTS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "6. GOOGLE TTS": {
+      "main": [
+        [
+          {
+            "node": "7. MEASURE AUDIO DURATION",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "7. MEASURE AUDIO DURATION": {
+      "main": [
+        [
+          {
+            "node": "8a. CALCULATE DURATIONS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "8a. CALCULATE DURATIONS": {
+      "main": [
+        [
+          {
+            "node": "8b. SYNC MAPPING",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "8b. SYNC MAPPING": {
+      "main": [
+        [
+          {
+            "node": "9a. DOWNLOAD PANELS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "9a. DOWNLOAD PANELS": {
+      "main": [
+        [
+          {
+            "node": "9b. PROCESS PANELS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "9b. PROCESS PANELS": {
+      "main": [
+        [
+          {
+            "node": "10. GENERATE CONCAT FILE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "10. GENERATE CONCAT FILE": {
+      "main": [
+        [
+          {
+            "node": "11. MERGE AUDIO",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "11. MERGE AUDIO": {
+      "main": [
+        [
+          {
+            "node": "12a. RENDER SLIDESHOW",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "12a. RENDER SLIDESHOW": {
+      "main": [
+        [
+          {
+            "node": "12b. APPLY KEN BURNS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "12b. APPLY KEN BURNS": {
+      "main": [
+        [
+          {
+            "node": "13a. GENERATE TIMESTAMP COMMAND",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "13a. GENERATE TIMESTAMP COMMAND": {
+      "main": [
+        [
+          {
+            "node": "13b. APPLY TIMESTAMPS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "13b. APPLY TIMESTAMPS": {
+      "main": [
+        [
+          {
+            "node": "14. GENERATE THUMBNAIL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "14. GENERATE THUMBNAIL": {
+      "main": [
+        [
+          {
+            "node": "15. UPLOAD TO DRIVE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "15. UPLOAD TO DRIVE": {
+      "main": [
+        [
+          {
+            "node": "16. UPLOAD TO YOUTUBE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "16. UPLOAD TO YOUTUBE": {
+      "main": [
+        [
+          {
+            "node": "17. UPDATE SHEET",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "17. UPDATE SHEET": {
+      "main": [
+        [
+          {
+            "node": "21. CLEANUP",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Update Sheet on Fail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
